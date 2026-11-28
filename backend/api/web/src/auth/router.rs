@@ -2,7 +2,7 @@ use crate::{AppState, helper::error::HttpResult};
 use axum::{
     Json, Router,
     extract::State,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -136,16 +136,14 @@ pub(crate) async fn api_refresh_handler(
     State(auth): State<AuthServiceClient>,
     cookies: Cookies,
 ) -> HttpResult<Response> {
+    // No cookies are touched on a rejection: a late answer could otherwise
+    // expire cookies that a login set in the meantime.
     let Some(refresh_token) = cookies.get(REFRESH_COOKIE).map(|c| c.value().to_string()) else {
-        end_session(&cookies);
         return Ok(StatusCode::FORBIDDEN.into_response());
     };
     match auth.refresh(&refresh_token).await {
         Ok(session) => Ok(start_session(&cookies, session).into_response()),
         Err(ClientError::Api { status, .. }) if !status.is_server_error() => {
-            // Leave the cookies alone: by the time this answer lands the
-            // browser may hold a newer session (a login in another tab), and
-            // clearing it would leave that session unrevocable by logout.
             tracing::trace!(%status, "refresh rejected");
             Ok(StatusCode::FORBIDDEN.into_response())
         }
@@ -158,11 +156,23 @@ pub(crate) async fn api_refresh_handler(
 
 /// Revokes the session of the refresh cookie and clears both cookies. A
 /// refresh still in flight then fails, or its token is the one revoked here.
+///
+/// Requires a JSON content type: a cross-site form can't send one, and a
+/// cross-origin `fetch` with it needs a CORS preflight, so other sites can't
+/// force a logout.
 #[axum::debug_handler(state = AppState)]
 pub(crate) async fn api_logout_handler(
     State(auth): State<AuthServiceClient>,
+    headers: HeaderMap,
     cookies: Cookies,
 ) -> HttpResult<StatusCode> {
+    let is_json = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    if !is_json {
+        return Ok(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
     if let Some(refresh_token) = cookies.get(REFRESH_COOKIE).map(|c| c.value().to_string())
         && let Err(e) = auth.logout(&refresh_token).await
     {

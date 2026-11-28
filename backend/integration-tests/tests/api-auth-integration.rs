@@ -334,6 +334,7 @@ async fn logout_revokes_session_and_expires_cookies() {
     // without a valid access cookie.
     let response = reqwest::Client::new()
         .post("http://localhost:3000/api/session/logout")
+        .json(&serde_json::json!({}))
         .header(
             "Cookie",
             format!("auth-token=garbage; refresh-token={refresh_token}"),
@@ -348,12 +349,15 @@ async fn logout_revokes_session_and_expires_cookies() {
         .iter()
         .map(|v| v.to_str().unwrap().to_string())
         .collect();
-    assert!(
-        removals
-            .iter()
-            .any(|c| c.starts_with("refresh-token=;") && c.contains("Path=/api/session"))
-    );
-    assert!(removals.iter().any(|c| c.starts_with("auth-token=;")));
+    let expired = |name: &str, path: &str| {
+        removals.iter().any(|c| {
+            c.starts_with(&format!("{name}=;"))
+                && c.contains(&format!("Path={path}"))
+                && c.contains("Max-Age=0")
+        })
+    };
+    assert!(expired("refresh-token", "/api/session"), "{removals:?}");
+    assert!(expired("auth-token", "/"), "{removals:?}");
 
     assert_eq!(
         refresh(Some(&refresh_token)).await.status(),
@@ -402,6 +406,7 @@ async fn failed_login_keeps_existing_session_cookies() {
     );
     let response = reqwest::Client::new()
         .post("http://localhost:3000/api/session/logout")
+        .json(&serde_json::json!({}))
         .header("Cookie", format!("refresh-token={refresh_token}"))
         .send()
         .await
@@ -416,11 +421,48 @@ async fn failed_login_keeps_existing_session_cookies() {
 }
 
 #[tokio::test]
+async fn logout_without_json_body_is_rejected() {
+    let mut context = TestContext::new();
+    context.start_all_services().await;
+    test_helper::register_admin().await;
+    let (_, refresh_token) = test_helper::api_login_session().await;
+
+    // What a cross-site form can send: no JSON content type.
+    let response = reqwest::Client::new()
+        .post("http://localhost:3000/api/session/logout")
+        .header("Cookie", format!("refresh-token={refresh_token}"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    assert_eq!(
+        refresh(Some(&refresh_token)).await.status(),
+        reqwest::StatusCode::OK
+    );
+
+    context.stop().await;
+}
+
+#[tokio::test]
 async fn refresh_without_or_with_unknown_cookie_is_forbidden() {
     let mut context = TestContext::new();
     context.start_all_services().await;
 
-    assert_eq!(refresh(None).await.status(), reqwest::StatusCode::FORBIDDEN);
+    let missing = refresh(None).await;
+    assert_eq!(missing.status(), reqwest::StatusCode::FORBIDDEN);
+    // A late answer must not expire cookies a login set in the meantime.
+    assert_eq!(
+        missing
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .count(),
+        0
+    );
     assert_eq!(
         refresh(Some("not-a-session")).await.status(),
         reqwest::StatusCode::FORBIDDEN

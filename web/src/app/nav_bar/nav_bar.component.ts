@@ -19,7 +19,7 @@ export class NavBarComponent {
     // The server revokes the session of the HTTP-only refresh cookie and
     // clears it. Local state is only dropped once that succeeded, so a failed
     // sign-out can be retried instead of leaving the session alive.
-    this.http.post(logout, null, { withCredentials: true }).subscribe({
+    this.http.post(logout, {}, { withCredentials: true }).subscribe({
       complete: () => {
         this.cookieService.delete('auth-token');
         this.router.navigate(['/login']);
