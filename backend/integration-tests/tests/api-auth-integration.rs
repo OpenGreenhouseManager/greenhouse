@@ -351,9 +351,10 @@ async fn logout_revokes_session_and_expires_cookies() {
         .collect();
     let expired = |name: &str, path: &str| {
         removals.iter().any(|c| {
-            c.starts_with(&format!("{name}=;"))
-                && c.contains(&format!("Path={path}"))
-                && c.contains("Max-Age=0")
+            let attrs: Vec<&str> = c.split(';').map(str::trim).collect();
+            attrs[0] == format!("{name}=")
+                && attrs.contains(&format!("Path={path}").as_str())
+                && attrs.contains(&"Max-Age=0")
         })
     };
     assert!(expired("refresh-token", "/api/session"), "{removals:?}");
